@@ -30,34 +30,43 @@
     <Protobuf Include="..\..\proto\classification.proto" GrpcServices="Server" />
   </ItemGroup>
 
-  <Target Name="CopyCudaDlls" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' And '$(OS)' == 'Windows_NT'">
+  <Target Name="CopyGpuDlls" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' And '$(OS)' == 'Windows_NT'">
     <PropertyGroup>
       <CondaBase>D:\Mamba\envs\pytorchgpu</CondaBase>
       <TorchLib>$(CondaBase)\Lib\site-packages\torch\lib</TorchLib>
       <NvidiaBase>$(CondaBase)\Lib\site-packages\nvidia</NvidiaBase>
+      <TensorRtLib>$(CondaBase)\Lib\site-packages\tensorrt_libs</TensorRtLib>
     </PropertyGroup>
     <ItemGroup>
-      <!-- CUDA runtime (PyTorch ships these) -->
-      <CudaDlls Include="$(TorchLib)\cudart64_12.dll" />
-      <CudaDlls Include="$(TorchLib)\cufft64_11.dll" />
-      <CudaDlls Include="$(TorchLib)\curand64_10.dll" />
-      <CudaDlls Include="$(TorchLib)\cusparse64_12.dll" />
-      <CudaDlls Include="$(TorchLib)\nvJitLink_120_0.dll" />
-      <CudaDlls Include="$(TorchLib)\cusolver64_11.dll" />
-      <CudaDlls Include="$(TorchLib)\cusolverMg64_11.dll" />
-      <!-- cuBLAS 12 (pip nvidia-cublas-cu12, newer than torch lib) -->
-      <CudaDlls Include="$(NvidiaBase)\cublas\bin\cublas64_12.dll" />
-      <CudaDlls Include="$(NvidiaBase)\cublas\bin\cublasLt64_12.dll" />
-      <!-- NVRTC (pip nvidia-cuda-nvrtc-cu12) -->
-      <CudaDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc64_120_0.dll" />
-      <CudaDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc-builtins64_129.dll" />
-      <!-- cuDNN 9 (pip nvidia-cudnn-cu12) -->
-      <CudaDlls Include="$(NvidiaBase)\cudnn\bin\*.dll" />
+      <!-- CUDA runtime from PyTorch lib -->
+      <GpuDlls Include="$(TorchLib)\cudart64_12.dll" />
+      <GpuDlls Include="$(TorchLib)\cufft64_11.dll" />
+      <GpuDlls Include="$(TorchLib)\curand64_10.dll" />
+      <GpuDlls Include="$(TorchLib)\cusparse64_12.dll" />
+      <GpuDlls Include="$(TorchLib)\nvJitLink_120_0.dll" />
+      <GpuDlls Include="$(TorchLib)\cusolver64_11.dll" />
+      <GpuDlls Include="$(TorchLib)\cusolverMg64_11.dll" />
+      <!-- cuBLAS 12 from pip -->
+      <GpuDlls Include="$(NvidiaBase)\cublas\bin\cublas64_12.dll" />
+      <GpuDlls Include="$(NvidiaBase)\cublas\bin\cublasLt64_12.dll" />
+      <!-- NVRTC from pip -->
+      <GpuDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc64_120_0.dll" />
+      <GpuDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc-builtins64_129.dll" />
+      <!-- cuDNN 9 from pip -->
+      <GpuDlls Include="$(NvidiaBase)\cudnn\bin\*.dll" />
+      <!-- TensorRT 10 from pip (versioned names) -->
+      <TensorRtVersioned Include="$(TensorRtLib)\*.dll" />
     </ItemGroup>
-    <Copy SourceFiles="@(CudaDlls)"
+    <Copy SourceFiles="@(GpuDlls)"
           DestinationFolder="$(OutputPath)"
           SkipUnchangedFiles="true" />
-    <Message Importance="high" Text="Copied CUDA DLLs (cuDNN 9) to $(OutputPath)" />
+    <Copy SourceFiles="@(TensorRtVersioned)"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true" />
+    <!-- Create unversioned copies for ORT: nvinfer_10.dll -> nvinfer.dll -->
+    <Exec Command="powershell -NoProfile -Command &quot;Get-ChildItem '$(OutputPath)*_*.dll' | Where-Object { $_.Name -match '^(nvinfer|nvinfer_plugin|nvinfer_builder|nvonnxparser)_\d+\.dll$$' } | ForEach-Object { $new = $_.Name -replace '_\d+\.dll$$','.dll'; $newPath = Join-Path '$(OutputPath)' $new; if (-not (Test-Path $newPath)) { Copy-Item $_.FullName $newPath -Verbose } }&quot;"
+          IgnoreExitCode="true" />
+    <Message Importance="high" Text="Copied GPU DLLs (CUDA + cuDNN 9 + TensorRT 10) to $(OutputPath)" />
   </Target>
 
 </Project>

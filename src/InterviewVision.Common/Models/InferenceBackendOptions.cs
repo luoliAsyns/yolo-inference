@@ -13,5 +13,6 @@ public class InferenceBackendOptions
     public int FeatureDimension { get; set; } = 768;
     public int DeviceId { get; set; } = 0;
     public string? TensorRtEngineCache { get; set; }
+    public bool TensorRtFp16 { get; set; } = true;
     public string? MetaImagePath { get; set; }
 }

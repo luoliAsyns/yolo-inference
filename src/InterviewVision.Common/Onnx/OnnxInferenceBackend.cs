@@ -111,8 +111,10 @@ public class OnnxInferenceBackend : IInferenceBackend, IDisposable
         switch (provider)
         {
             case "tensorrt":
+                TryTensorRt(opts);
+                break;
             case "cuda":
-                TryGpuProvider(opts, provider);
+                TryCuda(opts);
                 break;
             default:
                 opts.AppendExecutionProvider_CPU();
@@ -121,22 +123,45 @@ public class OnnxInferenceBackend : IInferenceBackend, IDisposable
         }
     }
 
-    private void TryGpuProvider(SessionOptions opts, string provider)
+    private void TryTensorRt(SessionOptions opts)
     {
         try
         {
-            if (provider == "tensorrt")
-                opts.AppendExecutionProvider_Tensorrt(Options.DeviceId);
-            else
-                opts.AppendExecutionProvider_CUDA(Options.DeviceId);
-            Logger.LogInformation("Using {Provider} EP on device {Device}", provider.ToUpper(), Options.DeviceId);
+            var cachePath = Path.GetFullPath(Options.TensorRtEngineCache ?? "engines/");
+            Directory.CreateDirectory(cachePath);
+
+            // ONNX Runtime TensorRT EP reads these env vars
+            Environment.SetEnvironmentVariable("ORT_TENSORRT_FP16_ENABLE",
+                Options.TensorRtFp16 ? "1" : "0");
+            Environment.SetEnvironmentVariable("ORT_TENSORRT_ENGINE_CACHE_ENABLE", "1");
+            Environment.SetEnvironmentVariable("ORT_TENSORRT_ENGINE_CACHE_PATH", cachePath);
+
+            Logger.LogInformation("TensorRT: FP16={Fp16}, cache={Cache}",
+                Options.TensorRtFp16, cachePath);
+
+            opts.AppendExecutionProvider_Tensorrt(Options.DeviceId);
+            Logger.LogInformation("Using TensorRT EP on device {Device}", Options.DeviceId);
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex,
-                "{Provider} EP unavailable. To use GPU: (1) install CUDA Toolkit 12.x + cuDNN 8.x, " +
-                "(2) change NuGet package from Microsoft.ML.OnnxRuntime to Microsoft.ML.OnnxRuntime.Gpu. " +
-                "Falling back to CPU.", provider.ToUpper());
+                "TensorRT EP unavailable, falling back to CUDA.");
+            TryCuda(opts);
+        }
+    }
+
+    private void TryCuda(SessionOptions opts)
+    {
+        try
+        {
+            opts.AppendExecutionProvider_CUDA(Options.DeviceId);
+            Logger.LogInformation("Using CUDA EP on device {Device}", Options.DeviceId);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "CUDA EP unavailable. To use GPU: install CUDA Toolkit 12.x + cuDNN 9.x, " +
+                "and use NuGet package Microsoft.ML.OnnxRuntime.Gpu. Falling back to CPU.");
             opts.AppendExecutionProvider_CPU();
         }
     }
