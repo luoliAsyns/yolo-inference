@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+option csharp_namespace = "InterviewVision.Classification.Grpc";
+
+package classification;
+
+service ClassificationService {
+  rpc Classify (ClassificationRequest) returns (ClassificationResponse);
+}
+
+message ClassificationRequest {
+  bytes image_data = 1;
+}
+
+message ClassificationResponse {
+  int32 class_index = 1;
+  float probability = 2;
+  bool ok = 3;
+  string msg = 4;
+  int32 code = 5;
+}

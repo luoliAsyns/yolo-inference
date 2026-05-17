@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+option csharp_namespace = "InterviewVision.FeatureSearch.Grpc";
+
+package feature_search;
+
+service FeatureSearchService {
+  rpc Search (FeatureSearchRequest) returns (FeatureSearchResponse);
+}
+
+message FeatureSearchRequest {
+  bytes image_data = 1;
+  string table_name = 2;
+  int32 top_n = 3;
+  bool include_self = 4;
+}
+
+message SearchResultItem {
+  int32 id = 1;
+  float distance = 2;
+  string metadata_json = 3;
+}
+
+message FeatureSearchResponse {
+  repeated SearchResultItem results = 1;
+  int32 total_results = 2;
+  bool ok = 3;
+  string msg = 4;
+  int32 code = 5;
+}

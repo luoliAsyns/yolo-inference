@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Get-ChildItem -Path \"E:\\\\Code\\\\repos\\\\Interview-Vision\" -Recurse -Depth 2)",
+      "Bash(Format-Table FullName -AutoSize)",
+      "PowerShell(conda env *)",
+      "PowerShell(conda run *)",
+      "PowerShell(Test-Path *)",
+      "PowerShell(dotnet --version 2>&1; dotnet --list-sdks 2>&1)",
+      "PowerShell(Get-ChildItem *)",
+      "PowerShell(if \\(Test-Path \"E:\\\\AliDriverDownload\\\\dinov2_vitb14_pretrain.pth\"\\) { $f = Get-Item \"E:\\\\AliDriverDownload\\\\dinov2_vitb14_pretrain.pth\"; Write-Host \"Found: $\\($f.FullName\\)\"; Write-Host \"Size: $\\([math]::Round\\($f.Length/1024/1024, 2\\)\\) MB\" } else { Write-Host \"NOT FOUND at E:\\\\AliDriverDownload\\\\dinov2_vitb14_pretrain.pth\" })",
+      "Bash(dotnet build *)",
+      "Bash(dotnet sln *)",
+      "Bash(conda run *)",
+      "Bash(Remove-Item \"E:\\\\Code\\\\repos\\\\Interview-Vision\\\\models\\\\dinov2_vitb14_verify.onnx\" -ErrorAction SilentlyContinue)",
+      "Bash(Write-Host \"cleaned\")",
+      "Bash(Remove-Item *)",
+      "Bash(dotnet restore *)",
+      "Bash(python *)",
+      "PowerShell(python \"E:\\\\Code\\\\repos\\\\Interview-Vision\\\\python\\\\extract_meta_image.py\")",
+      "PowerShell(python --version; python -c \"import sys; print\\(sys.executable\\)\")",
+      "PowerShell(pip install *)",
+      "PowerShell(if \\(Test-Path \"E:\\\\Code\\\\repos\\\\Interview-Vision\\\\models\\\\meta_image.jpg\"\\) { $f = Get-Item \"E:\\\\Code\\\\repos\\\\Interview-Vision\\\\models\\\\meta_image.jpg\"; Write-Output \"Size: $\\($f.Length\\) bytes\"; Write-Output \"Path: $\\($f.FullName\\)\" } else { Write-Output \"NOT FOUND\" })",
+      "PowerShell(dotnet restore *)",
+      "PowerShell(dotnet build *)",
+      "PowerShell(dotnet test *)",
+      "Bash(dotnet test *)",
+      "PowerShell(python -c \"import onnxruntime; print\\('onnxruntime:', onnxruntime.__version__\\); print\\('providers:', onnxruntime.get_available_providers\\(\\)\\)\")",
+      "PowerShell(python -c \"import torch; print\\('pytorch:', torch.__version__\\); print\\('cuda:', torch.cuda.is_available\\(\\)\\); print\\('cuda version:', torch.version.cuda if torch.cuda.is_available\\(\\) else 'N/A'\\)\")",
+      "Bash(awk '{print $5, $NF}')"
+    ]
+  }
+}

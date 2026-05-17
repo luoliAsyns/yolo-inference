@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FastEndpoints" Version="5.29.0" />
+    <PackageReference Include="FluentValidation" Version="11.9.2" />
+    <PackageReference Include="Grpc.AspNetCore" Version="2.62.0" />
+    <PackageReference Include="Google.Protobuf" Version="3.26.1" />
+    <PackageReference Include="Grpc.Tools" Version="2.62.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\InterviewVision.Common\InterviewVision.Common.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="..\..\proto\classification.proto" GrpcServices="Server" />
+  </ItemGroup>
+
+  <Target Name="CopyCudaDlls" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' And '$(OS)' == 'Windows_NT'">
+    <PropertyGroup>
+      <CondaBase>D:\Mamba\envs\pytorchgpu</CondaBase>
+      <TorchLib>$(CondaBase)\Lib\site-packages\torch\lib</TorchLib>
+      <NvidiaBase>$(CondaBase)\Lib\site-packages\nvidia</NvidiaBase>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- CUDA runtime (PyTorch ships these) -->
+      <CudaDlls Include="$(TorchLib)\cudart64_12.dll" />
+      <CudaDlls Include="$(TorchLib)\cufft64_11.dll" />
+      <CudaDlls Include="$(TorchLib)\curand64_10.dll" />
+      <CudaDlls Include="$(TorchLib)\cusparse64_12.dll" />
+      <CudaDlls Include="$(TorchLib)\nvJitLink_120_0.dll" />
+      <CudaDlls Include="$(TorchLib)\cusolver64_11.dll" />
+      <CudaDlls Include="$(TorchLib)\cusolverMg64_11.dll" />
+      <!-- cuBLAS 12 (pip nvidia-cublas-cu12, newer than torch lib) -->
+      <CudaDlls Include="$(NvidiaBase)\cublas\bin\cublas64_12.dll" />
+      <CudaDlls Include="$(NvidiaBase)\cublas\bin\cublasLt64_12.dll" />
+      <!-- NVRTC (pip nvidia-cuda-nvrtc-cu12) -->
+      <CudaDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc64_120_0.dll" />
+      <CudaDlls Include="$(NvidiaBase)\cuda_nvrtc\bin\nvrtc-builtins64_129.dll" />
+      <!-- cuDNN 9 (pip nvidia-cudnn-cu12) -->
+      <CudaDlls Include="$(NvidiaBase)\cudnn\bin\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CudaDlls)"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Copied CUDA DLLs (cuDNN 9) to $(OutputPath)" />
+  </Target>
+
+</Project>
