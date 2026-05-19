@@ -7,7 +7,7 @@
 #>
 param(
     [string]$ImagePath = (Join-Path $PSScriptRoot "..\models\meta_image.jpg"),
-    [int]$Port = 25000
+    [string]$Server = "localhost:8080"
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,7 +22,7 @@ $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $ImagePath))
 $base64 = [System.Convert]::ToBase64String($bytes)
 
 $body = "{ `"imageBase64`": `"$base64`" }"
-$uri = "http://localhost:$Port/api/inference/base64"
+$uri = "http://$Server/api/inference/base64"
 
 Write-Host "POST $uri" -ForegroundColor Cyan
 Write-Host "Image size: $($bytes.Length) bytes" -ForegroundColor Gray
