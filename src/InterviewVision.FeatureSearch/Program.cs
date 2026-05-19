@@ -1,6 +1,6 @@
 using FastEndpoints;
 using InterviewVision.FeatureSearch.API.Grpc;
-using InterviewVision.FeatureSearch.API.Middleware;
+using SAS.Common.Middleware;
 using InterviewVision.FeatureSearch.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);

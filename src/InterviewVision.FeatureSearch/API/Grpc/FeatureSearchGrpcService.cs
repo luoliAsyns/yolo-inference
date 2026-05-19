@@ -37,6 +37,7 @@ public class FeatureSearchGrpcService : FeatureSearchService.FeatureSearchServic
                 {
                     Id = r.Id,
                     Distance = r.Distance,
+                    ImagePath = r.ImagePath,
                     MetadataJson = r.MetadataJson
                 });
             }

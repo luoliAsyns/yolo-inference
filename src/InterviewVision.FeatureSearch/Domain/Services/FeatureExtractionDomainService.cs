@@ -1,7 +1,7 @@
 using InterviewVision.FeatureSearch.Domain.Entities;
 using InterviewVision.FeatureSearch.Domain.Interfaces;
 using InterviewVision.FeatureSearch.Domain.ValueObjects;
-using InterviewVision.Common.Interfaces;
+using SAS.Engines.Inference.Domain.Interfaces;
 
 namespace InterviewVision.FeatureSearch.Domain.Services;
 

@@ -1,7 +1,7 @@
 using FastEndpoints;
 using InterviewVision.FeatureSearch.Application.DTOs;
 using InterviewVision.FeatureSearch.Application.Services;
-using InterviewVision.Common.Models;
+using SAS.Common.Models;
 
 namespace InterviewVision.FeatureSearch.API.Endpoints;
 
@@ -44,6 +44,7 @@ public class SearchFromS3Endpoint : Endpoint<FeatureSearchS3Request, ApiResponse
             {
                 Id = r.Id,
                 Distance = r.Distance,
+                ImagePath = r.ImagePath,
                 MetadataJson = r.MetadataJson
             }).ToList(),
             TotalResults = results.Count

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FeatureSearch - Image Similarity Search</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+header { background: #1e293b; border-bottom: 1px solid #334155; padding: 16px 32px; }
+header h1 { font-size: 1.5rem; font-weight: 600; color: #38bdf8; }
+.container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+.card { background: #1e293b; border-radius: 12px; padding: 24px; margin-bottom: 24px; border: 1px solid #334155; }
+.card h2 { font-size: 1.15rem; margin-bottom: 16px; color: #94a3b8; }
+.form-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.form-group { display: flex; flex-direction: column; gap: 4px; }
+.form-group label { font-size: 0.8rem; color: #94a3b8; }
+input, button, select { padding: 8px 14px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 0.9rem; }
+input:focus { outline: none; border-color: #38bdf8; }
+button { cursor: pointer; background: #2563eb; border-color: #2563eb; font-weight: 500; white-space: nowrap; }
+button:hover { background: #1d4ed8; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.secondary { background: #475569; border-color: #475569; }
+button.secondary:hover { background: #64748b; }
+.upload-area { border: 2px dashed #475569; border-radius: 12px; padding: 32px; text-align: center; cursor: pointer; transition: border-color 0.2s; }
+.upload-area:hover, .upload-area.dragover { border-color: #38bdf8; }
+.upload-area p { color: #94a3b8; margin-top: 8px; }
+.preview { margin-top: 16px; text-align: center; }
+.preview img { max-height: 200px; border-radius: 8px; }
+.status { margin-top: 12px; padding: 10px 16px; border-radius: 8px; font-size: 0.85rem; display: none; }
+.status.info { display: block; background: #1e3a5f; color: #93c5fd; }
+.status.success { display: block; background: #14532d; color: #86efac; }
+.status.error { display: block; background: #7f1d1d; color: #fca5a5; }
+.results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; margin-top: 16px; }
+.result-item { background: #0f172a; border-radius: 10px; overflow: hidden; border: 1px solid #334155; transition: border-color 0.2s; }
+.result-item:hover { border-color: #38bdf8; }
+.result-item img { width: 100%; height: 150px; object-fit: cover; display: block; }
+.result-info { padding: 10px; font-size: 0.75rem; color: #94a3b8; }
+.result-info .dist { color: #38bdf8; font-weight: 600; }
+.result-info .id { color: #64748b; }
+.hidden { display: none; }
+.progress-bar { height: 6px; background: #334155; border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
+.progress-bar .fill { height: 100%; background: #38bdf8; transition: width 0.3s; }
+</style>
+</head>
+<body>
+<header><h1>FeatureSearch - Image Similarity</h1></header>
+<div class="container">
+
+  <!-- Feature 1: Upload & Search -->
+  <div class="card">
+    <h2>1. Upload Image & Search Top-10 Similar</h2>
+    <div class="upload-area" id="uploadArea">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <p>Click or drag image here</p>
+      <input type="file" accept="image/*" id="fileInput" style="display:none">
+    </div>
+    <div class="preview hidden" id="previewContainer">
+      <img id="previewImg" src="" alt="Preview">
+    </div>
+    <div class="form-row" style="margin-top:12px">
+      <div class="form-group">
+        <label>Table</label>
+        <input type="text" id="searchTable" value="image_features" style="width:180px">
+      </div>
+      <div class="form-group">
+        <label>Top N</label>
+        <input type="number" id="searchTopN" value="10" min="1" max="100" style="width:80px">
+      </div>
+      <button id="searchBtn" disabled>Search</button>
+    </div>
+    <div class="status" id="searchStatus"></div>
+    <div id="searchResults"></div>
+  </div>
+
+  <!-- Feature 2: Index Folder -->
+  <div class="card">
+    <h2>2. Index Images from Folder</h2>
+    <p style="font-size:0.85rem;color:#94a3b8;margin-bottom:16px">Extract DINOv2 features from all images in a server-side folder and store them in pgvector.</p>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>Server Folder Path</label>
+        <input type="text" id="folderPath" placeholder="E:\images\dataset" style="min-width:300px">
+      </div>
+      <div class="form-group">
+        <label>Table</label>
+        <input type="text" id="indexTable" value="image_features" style="width:180px">
+      </div>
+      <button id="indexBtn">Start Indexing</button>
+    </div>
+    <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill" style="width:0%"></div></div>
+    <div class="status" id="indexStatus"></div>
+  </div>
+
+</div>
+
+<script>
+const API = '';
+
+function $(id) { return document.getElementById(id); }
+
+function setStatus(el, text, cls) {
+  el.textContent = text;
+  el.className = 'status ' + cls;
+}
+
+// Feature 1: Upload & Search
+const uploadArea = $('uploadArea');
+const fileInput = $('fileInput');
+const previewContainer = $('previewContainer');
+const previewImg = $('previewImg');
+const searchBtn = $('searchBtn');
+const searchStatus = $('searchStatus');
+const searchResults = $('searchResults');
+let selectedFile = null;
+
+uploadArea.addEventListener('click', () => fileInput.click());
+uploadArea.addEventListener('dragover', e => { e.preventDefault(); uploadArea.classList.add('dragover'); });
+uploadArea.addEventListener('dragleave', () => uploadArea.classList.remove('dragover'));
+uploadArea.addEventListener('drop', e => {
+  e.preventDefault();
+  uploadArea.classList.remove('dragover');
+  handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', e => handleFile(e.target.files[0]));
+
+function handleFile(file) {
+  if (!file) return;
+  selectedFile = file;
+  searchBtn.disabled = false;
+  const reader = new FileReader();
+  reader.onload = e => {
+    previewImg.src = e.target.result;
+    previewContainer.classList.remove('hidden');
+  };
+  reader.readAsDataURL(file);
+}
+
+searchBtn.addEventListener('click', async () => {
+  if (!selectedFile) return;
+  searchBtn.disabled = true;
+  setStatus(searchStatus, 'Searching...', 'info');
+  searchResults.innerHTML = '';
+
+  try {
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(selectedFile);
+    });
+
+    const res = await fetch(API + '/api/feature/base64', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: base64,
+        tableName: $('searchTable').value || 'image_features',
+        topN: parseInt($('searchTopN').value) || 10,
+        includeSelf: false
+      })
+    });
+
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.msg || 'Search failed');
+
+    const results = json.data.results;
+    setStatus(searchStatus, 'Found ' + results.length + ' results', 'success');
+
+    let html = '<div class="results-grid">';
+    results.forEach(r => {
+      const imgSrc = r.imagePath
+        ? API + '/api/feature/image?path=' + encodeURIComponent(r.imagePath)
+        : '';
+      html += '<div class="result-item">' +
+        (imgSrc ? '<img src="' + imgSrc + '" alt="Result ' + r.id + '" loading="lazy" onerror="this.src=\'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22180%22 height=%22150%22><rect fill=%22%23334155%22 width=%22180%22 height=%22150%22/><text fill=%22%2394a3b8%22 x=%2290%22 y=%2275%22 text-anchor=%22middle%22 font-size=%2212%22>no image</text></svg>\'">' : '') +
+        '<div class="result-info">' +
+          '<span class="id">#' + r.id + '</span> ' +
+          '<span class="dist">dist: ' + r.distance.toFixed(4) + '</span>' +
+        '</div>' +
+      '</div>';
+    });
+    html += '</div>';
+    searchResults.innerHTML = html;
+  } catch (err) {
+    setStatus(searchStatus, 'Error: ' + err.message, 'error');
+  } finally {
+    searchBtn.disabled = false;
+  }
+});
+
+// Feature 2: Index Folder
+const indexBtn = $('indexBtn');
+const indexStatus = $('indexStatus');
+const progressBar = $('progressBar');
+const progressFill = $('progressFill');
+
+indexBtn.addEventListener('click', async () => {
+  const folderPath = $('folderPath').value.trim();
+  if (!folderPath) {
+    setStatus(indexStatus, 'Please enter a folder path', 'error');
+    return;
+  }
+
+  indexBtn.disabled = true;
+  progressBar.style.display = 'block';
+  progressFill.style.width = '30%';
+  setStatus(indexStatus, 'Indexing images... This may take a while.', 'info');
+
+  try {
+    const res = await fetch(API + '/api/feature/index-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        folderPath: folderPath,
+        tableName: $('indexTable').value || 'image_features'
+      })
+    });
+
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.msg || 'Indexing failed');
+
+    progressFill.style.width = '100%';
+    setStatus(indexStatus, 'Done! Indexed ' + json.data.indexedCount + ' images from ' + folderPath, 'success');
+  } catch (err) {
+    setStatus(indexStatus, 'Error: ' + err.message, 'error');
+  } finally {
+    indexBtn.disabled = false;
+    setTimeout(() => { progressBar.style.display = 'none'; progressFill.style.width = '0'; }, 2000);
+  }
+});
+</script>
+</body>
+</html>

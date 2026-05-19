@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Globalization;
 using InterviewVision.FeatureSearch.Domain.Entities;
 using InterviewVision.FeatureSearch.Domain.Interfaces;
 using InterviewVision.FeatureSearch.Domain.ValueObjects;
@@ -25,14 +25,14 @@ public class PgVectorRepository : IVectorSearchRepository
         await conn.OpenAsync(ct);
 
         var sql = $@"
-            SELECT id, metadata, embedding <=> @queryVec AS distance
+            SELECT id, image_path, metadata, embedding <=> @queryVec::vector AS distance
             FROM {query.TableName}
             WHERE embedding IS NOT NULL
-            ORDER BY embedding <=> @queryVec
+            ORDER BY embedding <=> @queryVec::vector
             LIMIT @topN";
 
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("queryVec", vector.Values);
+        cmd.Parameters.AddWithValue("queryVec", ToVectorLiteral(vector.Values));
         cmd.Parameters.AddWithValue("topN", query.TopN);
 
         var results = new List<SearchResult>();
@@ -42,8 +42,9 @@ public class PgVectorRepository : IVectorSearchRepository
             results.Add(new SearchResult
             {
                 Id = reader.GetInt32(0),
-                MetadataJson = reader.IsDBNull(1) ? "{}" : reader.GetString(1),
-                Distance = (float)reader.GetDouble(2)
+                ImagePath = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                MetadataJson = reader.IsDBNull(2) ? "{}" : reader.GetString(2),
+                Distance = (float)reader.GetDouble(3)
             });
         }
 
@@ -51,5 +52,30 @@ public class PgVectorRepository : IVectorSearchRepository
             query.TableName, query.TopN, results.Count);
 
         return results;
+    }
+
+    public async Task InsertAsync(
+        string tableName, float[] embedding, string imagePath, string? metadataJson = null, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct);
+
+        var sql = $@"
+            INSERT INTO {tableName} (image_path, embedding, metadata)
+            VALUES (@imagePath, @embedding::vector, @metadata::jsonb)";
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("imagePath", imagePath);
+        cmd.Parameters.AddWithValue("embedding", ToVectorLiteral(embedding));
+        cmd.Parameters.AddWithValue("metadata", metadataJson ?? "{}");
+        await cmd.ExecuteNonQueryAsync(ct);
+
+        _logger.LogInformation("pgvector insert: table={Table}, path={Path}",
+            tableName, imagePath);
+    }
+
+    private static string ToVectorLiteral(float[] values)
+    {
+        return "[" + string.Join(",", values.Select(v => v.ToString(CultureInfo.InvariantCulture))) + "]";
     }
 }

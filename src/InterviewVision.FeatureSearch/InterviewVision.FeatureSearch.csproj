@@ -24,7 +24,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\InterviewVision.Common\InterviewVision.Common.csproj" />
+    <ProjectReference Include="..\SAS.Common\SAS.Common.csproj" />
+    <ProjectReference Include="..\SAS.Engines.Inference\SAS.Engines.Inference.csproj" />
   </ItemGroup>
 
   <ItemGroup>

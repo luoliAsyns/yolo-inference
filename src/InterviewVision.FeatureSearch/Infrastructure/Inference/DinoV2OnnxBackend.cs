@@ -1,5 +1,5 @@
-using InterviewVision.Common.Models;
-using InterviewVision.Common.Onnx;
+using SAS.Engines.Inference.Domain.Models;
+using SAS.Engines.Inference.Infrastructure.Inference;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 

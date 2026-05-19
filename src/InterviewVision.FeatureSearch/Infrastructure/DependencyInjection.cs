@@ -1,6 +1,6 @@
-using InterviewVision.Common.Extensions;
-using InterviewVision.Common.Interfaces;
-using InterviewVision.Common.Onnx;
+using SAS.Common.Extensions;
+using SAS.Engines.Inference.Domain.Interfaces;
+using SAS.Engines.Inference.Domain.Models;
 using InterviewVision.FeatureSearch.Domain.Interfaces;
 using InterviewVision.FeatureSearch.Domain.Services;
 using InterviewVision.FeatureSearch.Application.Services;
@@ -16,8 +16,8 @@ public static class DependencyInjection
     public static IServiceCollection AddFeatureSearchServices(this IServiceCollection services, IConfiguration configuration)
     {
         // Inference
-        services.Configure<Common.Models.InferenceBackendOptions>(
-            configuration.GetSection(Common.Models.InferenceBackendOptions.SectionName));
+        services.Configure<InferenceBackendOptions>(
+            configuration.GetSection(InferenceBackendOptions.SectionName));
         services.AddSingleton<IInferenceBackend, DinoV2OnnxBackend>();
 
         // S3 Storage
