@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-option csharp_namespace = "InterviewVision.Classification.Grpc";
+option csharp_namespace = "ClassificationWebApi.Grpc";
 
 package classification;
 

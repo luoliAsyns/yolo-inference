@@ -1,0 +1,28 @@
+services:
+  classification-webapi:
+    image: classification-webapi:1.0
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./models:/app/models:ro
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - Inference__Provider=cuda
+      - Inference__OnnxModelPath=/app/models/resnet50_binary.onnx
+      - Inference__MetaImagePath=/app/models/meta_image.jpg
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+    restart: unless-stopped
+    networks:
+      - classification-network
+
+networks:
+  classification-network:
+    name: classification-network
+    driver: bridge
+    external: true

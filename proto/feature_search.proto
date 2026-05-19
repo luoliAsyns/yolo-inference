@@ -19,6 +19,7 @@ message SearchResultItem {
   int32 id = 1;
   float distance = 2;
   string metadata_json = 3;
+  string image_path = 4;
 }
 
 message FeatureSearchResponse {

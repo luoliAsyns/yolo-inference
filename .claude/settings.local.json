@@ -28,7 +28,14 @@
       "PowerShell(python -c \"import onnxruntime; print\\('onnxruntime:', onnxruntime.__version__\\); print\\('providers:', onnxruntime.get_available_providers\\(\\)\\)\")",
       "PowerShell(python -c \"import torch; print\\('pytorch:', torch.__version__\\); print\\('cuda:', torch.cuda.is_available\\(\\)\\); print\\('cuda version:', torch.version.cuda if torch.cuda.is_available\\(\\) else 'N/A'\\)\")",
       "Bash(awk '{print $5, $NF}')",
-      "Read(//d/Mamba/envs/pytorchgpu/**)"
+      "Read(//d/Mamba/envs/pytorchgpu/**)",
+      "Bash(Get-ChildItem -Recurse -Depth 0 -Force \"E:\\\\Code\\\\repos\\\\Interview-Vision\")",
+      "Bash(Select-Object FullName, Mode, Length)",
+      "Bash(Format-Table -AutoSize)",
+      "PowerShell(Remove-Item *)",
+      "Bash(Get-ChildItem \"E:\\\\Code\\\\repos\\\\Interview-Vision\\\\src\" -Directory)",
+      "Bash(Select-Object Name)",
+      "Bash(dir E:\\\\Code\\\\repos\\\\Interview-Vision *)"
     ]
   }
 }

@@ -1,0 +1,16 @@
+services:
+  classification-webapi:
+    build:
+      context: ../..
+      dockerfile: src/ClassificationWebApi/Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../../models:/app/models:ro
+    environment:
+      - Inference__Provider=cpu
+      - Inference__OnnxModelPath=/app/models/resnet50_binary.onnx
+      - Inference__MetaImagePath=/app/models/meta_image.jpg
+    restart: unless-stopped
+    networks:
+      - classification-network
