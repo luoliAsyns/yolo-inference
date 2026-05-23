@@ -1,4 +1,5 @@
 using InterviewVision.Segmentation.Models;
+using System.Buffers;
 using System.Threading.Tasks;
 
 namespace InterviewVision.Segmentation.Services;
@@ -79,37 +80,71 @@ public static class YoloPostProcessor
     /// <summary>
     /// Decode a binary mask for one detection at box resolution.
     /// proto: flattened float[32 * protoH * protoW], C-order.
+    /// Coords are in original-image space; ratio/pad map back to the input (letterbox) space,
+    /// then we scale to proto space (protoW/imgsz) to crop the right region.
     /// </summary>
     public static byte[] DecodeMask(Detection det, float[] proto,
-                                     int protoH, int protoW, int boxW, int boxH)
+                                     int protoH, int protoW,
+                                     int boxW, int boxH,
+                                     float ratio, int padX, int padY, int imgsz)
     {
         int np = protoH * protoW;
         var coeffs = det.MaskCoeffs;
 
-        var logits = new float[np];
-        Parallel.For(0, np, p =>
-        {
-            float sum = 0;
-            for (int c = 0; c < Nm; c++)
-                sum += coeffs[c] * proto[c * np + p];
-            logits[p] = sum;
-        });
+        // --- compute proto-space box from original-image coords ---
+        float pscale = (float)protoW / imgsz;  // 160 / 640 = 0.25
+        float p_x1 = (det.X1 * ratio + padX) * pscale;
+        float p_y1 = (det.Y1 * ratio + padY) * pscale;
+        float p_x2 = (det.X2 * ratio + padX) * pscale;
+        float p_y2 = (det.Y2 * ratio + padY) * pscale;
 
-        var mask = new byte[boxW * boxH];
-        float sx = (float)protoW / boxW;
-        float sy = (float)protoH / boxH;
-        for (int y = 0; y < boxH; y++)
+        int px1 = Math.Max(0, (int)p_x1);
+        int py1 = Math.Max(0, (int)p_y1);
+        int px2 = Math.Min(protoW, (int)Math.Ceiling(p_x2));
+        int py2 = Math.Min(protoH, (int)Math.Ceiling(p_y2));
+        int cropW = px2 - px1;
+        int cropH = py2 - py1;
+
+        if (cropW <= 0 || cropH <= 0)
         {
-            int py = Math.Min((int)(y * sy), protoH - 1);
-            int srcRow = py * protoW;
-            int dstRow = y * boxW;
-            for (int x = 0; x < boxW; x++)
-            {
-                int px = Math.Min((int)(x * sx), protoW - 1);
-                mask[dstRow + x] = Sigmoid(logits[srcRow + px]) > 0.5f ? (byte)255 : (byte)0;
-            }
+            var empty = ArrayPool<byte>.Shared.Rent(boxW * boxH);
+            Array.Clear(empty, 0, boxW * boxH);
+            return empty;
         }
-        return mask;
+
+        // --- compute logits for the full proto (low cost, Parallel.For) ---
+        var logits = ArrayPool<float>.Shared.Rent(np);
+        try
+        {
+            Parallel.For(0, np, p =>
+            {
+                float sum = 0;
+                for (int c = 0; c < Nm; c++)
+                    sum += coeffs[c] * proto[c * np + p];
+                logits[p] = sum;
+            });
+
+            // --- crop + resize to box dimensions ---
+            var mask = ArrayPool<byte>.Shared.Rent(boxW * boxH);
+            float sx = (float)cropW / boxW;
+            float sy = (float)cropH / boxH;
+            for (int y = 0; y < boxH; y++)
+            {
+                int srcY = py1 + Math.Min((int)(y * sy), cropH - 1);
+                int srcRow = srcY * protoW;
+                int dstRow = y * boxW;
+                for (int x = 0; x < boxW; x++)
+                {
+                    int srcX = px1 + Math.Min((int)(x * sx), cropW - 1);
+                    mask[dstRow + x] = Sigmoid(logits[srcRow + srcX]) > 0.5f ? (byte)255 : (byte)0;
+                }
+            }
+            return mask;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(logits);
+        }
     }
 
     // ================================================================ HELPERS

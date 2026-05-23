@@ -1,9 +1,13 @@
 using InterviewVision.Segmentation.Services;
 using InterviewVision.Segmentation.Models;
+using Microsoft.Extensions.Configuration;
 using OpenCvSharp;
+using SAS.Engines.Inference.Domain.Models;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Window = System.Windows.Window;
@@ -13,16 +17,17 @@ namespace InterviewVision.Segmentation;
 public partial class MainWindow : Window
 {
     private const int CameraIndex = 0;
-    private const int ImgSz = 640;
-    private const float Confidence = 0.25f;
-    private const float IouThreshold = 0.45f;
-    private const float MaskAlpha = 0.4f;
-    private const string Provider = "cuda";
+    private readonly int ImgSz;
+    private readonly float Confidence;
+    private readonly float IouThreshold;
+    private readonly float MaskAlpha;
+    private readonly string Provider;
 
     private readonly YoloSegmentSession _session;
     private readonly string[] _classNames = CocoNames;
     private VideoCapture? _cap;
-    private WriteableBitmap? _displayBitmap;
+    private D3DImage? _d3dImage;
+    private D3DRenderer? _d3dRenderer;
     private bool _running;
     private Mat? _latestFrame;
     private readonly object _frameLock = new();
@@ -31,7 +36,34 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        var modelPath = FindModel("yolov8s-seg.onnx");
+
+        var config = new ConfigurationBuilder()
+            .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
+            .Build();
+
+        // Bind Inference section to existing options class from SAS.Engines.Inference
+        var infOpts = new InferenceBackendOptions();
+        config.GetSection(InferenceBackendOptions.SectionName).Bind(infOpts);
+        Provider = infOpts.Provider;
+        ImgSz = infOpts.InputWidth; // reuse field for imgsz
+
+        // Read Segmentation-specific settings
+        var segSection = config.GetSection("Segmentation");
+        if (segSection.Exists())
+        {
+            Confidence = segSection.GetValue<float>("Confidence", 0.25f);
+            IouThreshold = segSection.GetValue<float>("IouThreshold", 0.45f);
+            MaskAlpha = segSection.GetValue<float>("MaskAlpha", 0.4f);
+        }
+        else
+        {
+            Confidence = 0.25f;
+            IouThreshold = 0.45f;
+            MaskAlpha = 0.4f;
+        }
+
+        var modelPath = FindModel(infOpts.OnnxModelPath.Length > 0 ? infOpts.OnnxModelPath : "yolov8s-seg.onnx");
         if (modelPath is null)
         {
             MessageBox.Show("Cannot find yolov8s-seg.onnx.\n\n" +
@@ -42,7 +74,7 @@ public partial class MainWindow : Window
             _session = null!;
             return;
         }
-        _session = new YoloSegmentSession(modelPath, Provider, imgsz: ImgSz);
+        _session = new YoloSegmentSession(modelPath, Provider, deviceId: infOpts.DeviceId, imgsz: ImgSz);
         StatusLabel.Text = $"Model: {Path.GetFileName(modelPath)} | Provider: {Provider}";
     }
 
@@ -90,10 +122,18 @@ public partial class MainWindow : Window
 
     // ============================================================== INFERENCE (background)
 
-    private async void InferenceLoop()
+    private void InferenceLoop()
     {
         var fpsQueue = new Queue<double>(30);
         var sw = new Stopwatch();
+        var swPre = new Stopwatch();
+        var swYolo = new Stopwatch();
+        var swPost = new Stopwatch();
+        var swRender = new Stopwatch();
+        var ringPre = new RingBuffer(30);
+        var ringYolo = new RingBuffer(30);
+        var ringPost = new RingBuffer(30);
+        var ringRender = new RingBuffer(30);
 
         while (_running)
         {
@@ -107,12 +147,22 @@ public partial class MainWindow : Window
 
             sw.Restart();
 
-            // GPU inference
+            // [1] Preprocess (ONNX GPU: Resize+Pad+BGR→RGB+Norm + CPU: byte→float copy)
+            swPre.Restart();
             var (tensor, ratio, padX, padY) = _session.Preprocess(frame);
-            var (detData, numAnchors, protoData, protoH, protoW) = await _session.RunAsync(tensor);
+            swPre.Stop();
+
+            // [2] YOLO inference (CUDA)
+            swYolo.Restart();
+            var (detData, numAnchors, protoData, protoW) = _session.RunYolo(tensor);
+            swYolo.Stop();
+
+            int protoH = protoW; // 160
+
+            // [3] Postprocess (CPU: Decode + NMS + DecodeMask)
+            swPost.Restart();
             var detections = YoloPostProcessor.Decode(detData, numAnchors, ratio, padX, padY, Confidence, IouThreshold);
 
-            // Decode masks on background thread
             int w = frame.Width, h = frame.Height;
             var masks = new List<(byte[] Mask, int Bx, int By, int Bw, int Bh, int ClassId)>(detections.Count);
             foreach (var d in detections)
@@ -121,21 +171,37 @@ public partial class MainWindow : Window
                 int bw = Math.Min((int)(d.X2 - d.X1), w - bx);
                 int bh = Math.Min((int)(d.Y2 - d.Y1), h - by);
                 if (bw <= 0 || bh <= 0) continue;
-                var m = YoloPostProcessor.DecodeMask(d, protoData, protoH, protoW, bw, bh);
+                var m = YoloPostProcessor.DecodeMask(d, protoData, protoH, protoW, bw, bh, ratio, padX, padY, ImgSz);
                 masks.Add((m, bx, by, bw, bh, d.ClassId));
             }
+            swPost.Stop();
 
-            double ms = sw.Elapsed.TotalMilliseconds;
-            fpsQueue.Enqueue(1000.0 / (ms > 0 ? ms : 1));
+            double msTotal = sw.Elapsed.TotalMilliseconds;
+            double msPre = swPre.Elapsed.TotalMilliseconds;
+            double msYolo = swYolo.Elapsed.TotalMilliseconds;
+            double msPost = swPost.Elapsed.TotalMilliseconds;
+            ringPre.Add(msPre);
+            ringYolo.Add(msYolo);
+            ringPost.Add(msPost);
+
+            fpsQueue.Enqueue(1000.0 / (msTotal > 0 ? msTotal : 1));
             while (fpsQueue.Count > 30) fpsQueue.Dequeue();
             double fps = fpsQueue.Average();
 
-            // All WriteableBitmap work → UI thread (frame is still alive during synchronous Invoke)
+            // UI thread: render (synchronous Invoke)
+            swRender.Restart();
             Dispatcher.Invoke(() =>
             {
                 RenderFrame(frame, detections, masks);
-                FpsLabel.Text = $"{fps,5:0.0} FPS | {ms,5:0.0} ms";
+                swRender.Stop();
+                ringRender.Add(swRender.Elapsed.TotalMilliseconds);
+                FpsLabel.Text = $"{fps,5:0.0} FPS | total {ringPre.Avg+ringYolo.Avg+ringPost.Avg+ringRender.Avg:0.0}ms";
+                StatusLabel.Text = $"pre:{ringPre.Avg,4:0.0} yolo:{ringYolo.Avg,4:0.0} post:{ringPost.Avg,4:0.0} rndr:{ringRender.Avg,4:0.0} ms | {detections.Count} det";
             });
+
+            // Return rented mask arrays to pool (safe — Invoke is synchronous)
+            foreach (var (mask, _, _, _, _, _) in masks)
+                ArrayPool<byte>.Shared.Return(mask);
 
             frame.Dispose();
         }
@@ -149,66 +215,87 @@ public partial class MainWindow : Window
     {
         int w = frame.Width, h = frame.Height;
 
-        if (_displayBitmap is null || _displayBitmap.PixelWidth != w || _displayBitmap.PixelHeight != h)
+        // Lazily initialize D3DImage + D3DRenderer (must be on UI thread)
+        if (_d3dImage is null)
         {
-            _displayBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
-            Display.Source = _displayBitmap;
+            _d3dImage = new D3DImage();
+            Display.Source = _d3dImage;
+            _d3dRenderer = new D3DRenderer();
+            _d3dRenderer.Initialize(w, h);
+            _d3dRenderer.SetD3DImage(_d3dImage);
+        }
+        else if (_d3dRenderer is not null && (_d3dRenderer.Width != w || _d3dRenderer.Height != h))
+        {
+            _d3dRenderer.Initialize(w, h);
+            _d3dRenderer.SetD3DImage(_d3dImage);
         }
 
-        _displayBitmap.Lock();
-        byte* dst = (byte*)_displayBitmap.BackBuffer;
-        int stride = _displayBitmap.BackBufferStride;
-        byte* src = (byte*)frame.DataPointer;
-        int srcStep = (int)frame.Step();
-
-        // 1. BGR→BGRA directly into WriteableBitmap backbuffer
-        for (int y = 0; y < h; y++)
+        int bufSize = w * h * 4;
+        byte[] bgra = ArrayPool<byte>.Shared.Rent(bufSize);
+        try
         {
-            byte* s = src + y * srcStep;
-            byte* d = dst + y * stride;
-            for (int x = 0; x < w; x++)
+            fixed (byte* dst = bgra)
             {
-                int sx = x * 3;
-                int dx = x * 4;
-                d[dx + 0] = s[sx + 0];
-                d[dx + 1] = s[sx + 1];
-                d[dx + 2] = s[sx + 2];
-                d[dx + 3] = 255;
-            }
-        }
+                byte* src = (byte*)frame.DataPointer;
+                int srcStep = (int)frame.Step();
+                int stride = w * 4;
 
-        // 2. Draw masks + boxes
-        foreach (var (mask, bx, by, bw, bh, classId) in masks)
-        {
-            var (cr, cg, cb) = Palette[classId % Palette.Length];
-
-            // Alpha-blend mask
-            for (int my = 0; my < bh; my++)
-            {
-                int imgY = by + my;
-                if ((uint)imgY >= (uint)h) continue;
-                byte* row = dst + imgY * stride;
-                int pxBase = bx * 4;
-                for (int mx = 0; mx < bw; mx++)
+                // 1. BGR→BGRA
+                for (int y = 0; y < h; y++)
                 {
-                    byte m = mask[my * bw + mx];
-                    if (m < 128) continue;
-                    float a = MaskAlpha * (m / 255f);
-                    float ia = 1f - a;
-                    int px = pxBase + mx * 4;
-                    row[px + 0] = (byte)(cb * a + row[px + 0] * ia);
-                    row[px + 1] = (byte)(cg * a + row[px + 1] * ia);
-                    row[px + 2] = (byte)(cr * a + row[px + 2] * ia);
+                    byte* s = src + y * srcStep;
+                    byte* d = dst + y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sx = x * 3;
+                        int dx = x * 4;
+                        d[dx + 0] = s[sx + 0];
+                        d[dx + 1] = s[sx + 1];
+                        d[dx + 2] = s[sx + 2];
+                        d[dx + 3] = 255;
+                    }
+                }
+
+                // 2. Draw masks + boxes
+                foreach (var (mask, bx, by, bw, bh, classId) in masks)
+                {
+                    var (cr, cg, cb) = Palette[classId % Palette.Length];
+
+                    for (int my = 0; my < bh; my++)
+                    {
+                        int imgY = by + my;
+                        if ((uint)imgY >= (uint)h) continue;
+                        byte* row = dst + imgY * stride;
+                        int pxBase = bx * 4;
+                        for (int mx = 0; mx < bw; mx++)
+                        {
+                            byte m = mask[my * bw + mx];
+                            if (m < 128) continue;
+                            float a = MaskAlpha * (m / 255f);
+                            float ia = 1f - a;
+                            int px = pxBase + mx * 4;
+                            row[px + 0] = (byte)(cb * a + row[px + 0] * ia);
+                            row[px + 1] = (byte)(cg * a + row[px + 1] * ia);
+                            row[px + 2] = (byte)(cr * a + row[px + 2] * ia);
+                        }
+                    }
+
+                    DrawRect((IntPtr)dst, stride, bx, by, bw, bh, cr, cg, cb, w, h);
+                    DrawLabel((IntPtr)dst, stride, bx, Math.Max(0, by - 20),
+                               $"{_classNames[classId]}", cr, cg, cb, w, h);
                 }
             }
 
-            DrawRect((IntPtr)dst, stride, bx, by, bw, bh, cr, cg, cb, w, h);
-            DrawLabel((IntPtr)dst, stride, bx, Math.Max(0, by - 20),
-                       $"{_classNames[classId]}", cr, cg, cb, w, h);
+            // 3. Upload to GPU via D3D9 and present via D3DImage
+            fixed (byte* bgraPtr = bgra)
+            {
+                _d3dRenderer?.UploadAndPresent((IntPtr)bgraPtr, w * 4);
+            }
         }
-
-        _displayBitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
-        _displayBitmap.Unlock();
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bgra);
+        }
     }
 
     // ============================================================== DRAW (static)
@@ -265,6 +352,7 @@ public partial class MainWindow : Window
     {
         _running = false;
         _session?.Dispose();
+        _d3dRenderer?.Dispose();
         _cap?.Release();
         _cap?.Dispose();
         lock (_frameLock) { _latestFrame?.Dispose(); _latestFrame = null; }
@@ -278,6 +366,7 @@ public partial class MainWindow : Window
         var dirs = new[] {
             AppDomain.CurrentDomain.BaseDirectory,
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", ".."),
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", "models"),
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", "python"),
         };
         foreach (var d in dirs)

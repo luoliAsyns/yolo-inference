@@ -2,14 +2,16 @@ using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
+using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 
 namespace InterviewVision.Segmentation.Services;
 
 /// <summary>
-/// Manages an ONNX Runtime InferenceSession for YOLOv8-seg.
-/// Follows the same CUDA / TensorRT / CPU provider pattern as
-/// SAS.Engines.Inference.Infrastructure.Inference.OnnxInferenceBackend.
+/// YOLOv8-seg ONNX inference session.
+/// Preprocessing: CPU Cv2.Resize (fast native) + single-pass BGR→RGB CHW + /255.
+/// Inference: CUDA.
 /// </summary>
 public sealed class YoloSegmentSession : IDisposable
 {
@@ -18,8 +20,14 @@ public sealed class YoloSegmentSession : IDisposable
     private readonly int _deviceId;
     private readonly int _imgsz;
     private readonly ILogger<YoloSegmentSession>? _logger;
-    private InferenceSession? _session;
+
+    private InferenceSession? _yoloSession;
     private readonly SemaphoreSlim _lock = new(1, 1);
+
+    // Reusable tensor buffer
+    private readonly float[] _tensorBuf = new float[3 * 640 * 640];
+    private readonly float[] _detBuf = new float[116 * 8400];
+    private readonly float[] _protoBuf = new float[32 * 160 * 160];
 
     public int ImgSz => _imgsz;
     public string UsedProvider { get; private set; } = "unknown";
@@ -37,124 +45,135 @@ public sealed class YoloSegmentSession : IDisposable
         _logger = logger;
     }
 
-    // ---------------------------------------------------------- PUBLIC API
+    // ===================================================================
+    // Preprocess (CPU: Cv2.Resize + single-pass BGR→RGB CHW + /255)
+    // ===================================================================
 
-    /// <summary>
-    /// Preprocess a BGR frame → letterbox-resized CHW tensor (1, 3, H, W),
-    /// also returning the scale ratio and padding so bboxes can be mapped
-    /// back to original image coords.
-    /// </summary>
     public (DenseTensor<float> Tensor, float Ratio, int PadX, int PadY)
         Preprocess(Mat frame)
     {
-        float r = Math.Min((float)_imgsz / frame.Width, (float)_imgsz / frame.Height);
-        int newW = (int)(frame.Width * r);
-        int newH = (int)(frame.Height * r);
-        int padX = (_imgsz - newW) / 2;
+        float ratio = Math.Min((float)_imgsz / frame.Width, (float)_imgsz / frame.Height);
+        int newW = (int)(frame.Width * ratio);
+        int newH = (int)(frame.Height * ratio);
         int padY = (_imgsz - newH) / 2;
+        int padX = (_imgsz - newW) / 2;
+        int sz = _imgsz;
 
+        // Fast native CPU resize to letterbox dimensions
         using var resized = new Mat();
         Cv2.Resize(frame, resized, new Size(newW, newH));
 
-        int h = _imgsz;
-        var data = new float[3 * h * h];
+        // Fill entire buffer with pad value (114/255 = gray)
         const float padVal = 114f / 255f;
         const float inv255 = 1f / 255f;
-        Array.Fill(data, padVal);
+        new Span<float>(_tensorBuf).Fill(padVal);
 
+        // Single pass: BGR→RGB CHW + /255 (only the resized region)
         unsafe
         {
             byte* src = (byte*)resized.DataPointer;
             int srcStep = (int)resized.Step();
+            int planeSize = sz * sz;
 
             for (int y = 0; y < newH; y++)
             {
                 int sIdx = y * srcStep;
-                int rOff = (0 * h + padY + y) * h + padX;
-                int gOff = (1 * h + padY + y) * h + padX;
-                int bOff = (2 * h + padY + y) * h + padX;
+                int dRow = padY + y;
+                int rOff = dRow * sz + padX;            // ch 0 (R)
+                int gOff = planeSize + rOff;             // ch 1 (G)
+                int bOff = 2 * planeSize + rOff;         // ch 2 (B)
 
                 for (int x = 0; x < newW; x++)
                 {
                     int s = sIdx + x * 3;
-                    data[rOff + x] = src[s + 2] * inv255;
-                    data[gOff + x] = src[s + 1] * inv255;
-                    data[bOff + x] = src[s + 0] * inv255;
+                    _tensorBuf[rOff + x] = src[s + 2] * inv255;  // BGR[2] → R
+                    _tensorBuf[gOff + x] = src[s + 1] * inv255;  // BGR[1] → G
+                    _tensorBuf[bOff + x] = src[s + 0] * inv255;  // BGR[0] → B
                 }
             }
         }
 
-        var tensor = new DenseTensor<float>(data, new[] { 1, 3, h, h });
-        return (tensor, r, padX, padY);
+        var tensor = new DenseTensor<float>(new Memory<float>(_tensorBuf), new[] { 1, 3, sz, sz });
+        return (tensor, ratio, padX, padY);
     }
 
-    /// <summary>
-    /// Run the ONNX model. Returns managed copies of the detection-head and prototype tensors.
-    /// output0: [1, 116, 8400]  — boxes + class scores + mask coeffs (anchors = 8400)
-    /// output1: [1, 32, 160, 160] — mask prototypes (protoH=160, protoW=160)
-    /// </summary>
-    public async Task<(float[] DetData, int NumAnchors, float[] ProtoData, int ProtoH, int ProtoW)>
-        RunAsync(DenseTensor<float> input, CancellationToken ct = default)
-    {
-        var session = await GetSessionAsync(ct);
+    // ===================================================================
+    // YOLO inference (CUDA)
+    // ===================================================================
 
+    public (float[] DetData, int NumAnchors, float[] ProtoData, int ProtoW)
+        RunYolo(DenseTensor<float> input)
+    {
+        var session = GetYoloSession();
         var inputs = new List<NamedOnnxValue>
         {
-            NamedOnnxValue.CreateFromTensor("images", input)
+            NamedOnnxValue.CreateFromTensor("images", input),
         };
-
         using var results = session.Run(inputs);
         var detOut = results[0].AsTensor<float>();
-        var proto = results[1].AsTensor<float>();
-        // Copy to managed arrays before native memory is freed by 'using' disposal
-        return (
-            detOut.ToArray(),
-            (int)detOut.Dimensions[2],
-            proto.ToArray(),
-            (int)proto.Dimensions[2],
-            (int)proto.Dimensions[3]
-        );
+        var protoOut = results[1].AsTensor<float>();
+        return (detOut.ToArray(), (int)detOut.Dimensions[2],
+                protoOut.ToArray(), (int)protoOut.Dimensions[3]);
     }
 
-    // ---------------------------------------------------------- SESSION
+    // ===================================================================
+    // Warmup
+    // ===================================================================
 
-    private async Task<InferenceSession> GetSessionAsync(CancellationToken ct)
+    public async Task WarmupAsync(CancellationToken ct = default)
     {
-        if (_session is not null) return _session;
+        var session = await GetYoloSessionAsync(ct);
+        var dummy = new DenseTensor<float>(
+            new float[3 * _imgsz * _imgsz], new[] { 1, 3, _imgsz, _imgsz });
+        var inputs = new List<NamedOnnxValue>
+        {
+            NamedOnnxValue.CreateFromTensor("images", dummy),
+        };
+        session.Run(inputs);
+        _logger?.LogInformation("YOLO warmup complete");
+    }
 
+    // ===================================================================
+    // Session
+    // ===================================================================
+
+    private InferenceSession GetYoloSession()
+    {
+        if (_yoloSession is not null) return _yoloSession;
+        var path = Path.GetFullPath(_modelPath);
+        _yoloSession = CreateSession(path);
+        _logger?.LogInformation("YOLO ONNX session ready: {Path}", path);
+        return _yoloSession;
+    }
+
+    private async Task<InferenceSession> GetYoloSessionAsync(CancellationToken ct)
+    {
+        if (_yoloSession is not null) return _yoloSession;
         await _lock.WaitAsync(ct);
         try
         {
-            if (_session is not null) return _session;
-
+            if (_yoloSession is not null) return _yoloSession;
             var path = Path.GetFullPath(_modelPath);
-            _logger?.LogInformation("Loading ONNX model: {Path}", path);
-            var opts = new SessionOptions();
-            ConfigureProvider(opts);
-            _session = new InferenceSession(path, opts);
-            _logger?.LogInformation("ONNX session ready. Inputs: {In}, Outputs: {Out}",
-                string.Join(",", _session.InputMetadata.Keys),
-                string.Join(",", _session.OutputMetadata.Keys));
-            return _session;
+            _yoloSession = CreateSession(path);
+            _logger?.LogInformation("YOLO ONNX session ready: {Path}", path);
+            return _yoloSession;
         }
-        finally
-        {
-            _lock.Release();
-        }
+        finally { _lock.Release(); }
+    }
+
+    private InferenceSession CreateSession(string modelPath)
+    {
+        var opts = new SessionOptions();
+        ConfigureProvider(opts);
+        return new InferenceSession(modelPath, opts);
     }
 
     private void ConfigureProvider(SessionOptions opts)
     {
-        var p = _provider.ToLowerInvariant();
-        _logger?.LogInformation("Configuring execution provider: {Provider}", p);
-
-        switch (p)
+        switch (_provider.ToLowerInvariant())
         {
             case "tensorrt":
                 TryTensorRt(opts);
-                break;
-            case "cuda":
-                TryCuda(opts);
                 break;
             default:
                 TryCuda(opts);
@@ -168,12 +187,17 @@ public sealed class YoloSegmentSession : IDisposable
         {
             var cachePath = Path.GetFullPath("engines/");
             Directory.CreateDirectory(cachePath);
-            Environment.SetEnvironmentVariable("ORT_TENSORRT_FP16_ENABLE", "1");
-            Environment.SetEnvironmentVariable("ORT_TENSORRT_ENGINE_CACHE_ENABLE", "1");
-            Environment.SetEnvironmentVariable("ORT_TENSORRT_ENGINE_CACHE_PATH", cachePath);
-            opts.AppendExecutionProvider_Tensorrt(_deviceId);
+
+            var trtOpts = new OrtTensorRTProviderOptions();
+            trtOpts.UpdateOptions(new Dictionary<string, string>
+            {
+                { "trt_fp16_enable", "1" },
+                { "trt_engine_cache_enable", "1" },
+                { "trt_engine_cache_path", cachePath },
+            });
+            opts.AppendExecutionProvider_Tensorrt(trtOpts);
             UsedProvider = "TensorRT";
-            _logger?.LogInformation("Using TensorRT EP (device {Device})", _deviceId);
+            _logger?.LogInformation("Using TensorRT EP (device {Device}), cache={Path}", _deviceId, cachePath);
         }
         catch (Exception ex)
         {
@@ -198,21 +222,9 @@ public sealed class YoloSegmentSession : IDisposable
         }
     }
 
-    /// <summary>
-    /// Run a dummy inference to warm up the GPU / build TensorRT engines.
-    /// </summary>
-    public async Task WarmupAsync(CancellationToken ct = default)
-    {
-        var data = new float[3 * _imgsz * _imgsz];
-        Array.Fill(data, 114f / 255f);
-        var dummy = new DenseTensor<float>(data, [1, 3, _imgsz, _imgsz]);
-        await RunAsync(dummy, ct);
-        _logger?.LogInformation("YOLO warmup complete");
-    }
-
     public void Dispose()
     {
-        _session?.Dispose();
+        _yoloSession?.Dispose();
         _lock.Dispose();
     }
 }
