@@ -159,21 +159,9 @@ public partial class MainWindow : Window
 
             int protoH = protoW; // 160
 
-            // [3] Postprocess (CPU: Decode + NMS + DecodeMask)
+            // [3] Postprocess (CPU: Decode + NMS, no mask — box only mode)
             swPost.Restart();
             var detections = YoloPostProcessor.Decode(detData, numAnchors, ratio, padX, padY, Confidence, IouThreshold);
-
-            int w = frame.Width, h = frame.Height;
-            var masks = new List<(byte[] Mask, int Bx, int By, int Bw, int Bh, int ClassId)>(detections.Count);
-            foreach (var d in detections)
-            {
-                int bx = Math.Max(0, (int)d.X1), by = Math.Max(0, (int)d.Y1);
-                int bw = Math.Min((int)(d.X2 - d.X1), w - bx);
-                int bh = Math.Min((int)(d.Y2 - d.Y1), h - by);
-                if (bw <= 0 || bh <= 0) continue;
-                var m = YoloPostProcessor.DecodeMask(d, protoData, protoH, protoW, bw, bh, ratio, padX, padY, ImgSz);
-                masks.Add((m, bx, by, bw, bh, d.ClassId));
-            }
             swPost.Stop();
 
             double msTotal = sw.Elapsed.TotalMilliseconds;
@@ -192,16 +180,12 @@ public partial class MainWindow : Window
             swRender.Restart();
             Dispatcher.Invoke(() =>
             {
-                RenderFrame(frame, detections, masks);
+                RenderFrame(frame, detections);
                 swRender.Stop();
                 ringRender.Add(swRender.Elapsed.TotalMilliseconds);
                 FpsLabel.Text = $"{fps,5:0.0} FPS | total {ringPre.Avg+ringYolo.Avg+ringPost.Avg+ringRender.Avg:0.0}ms";
                 StatusLabel.Text = $"pre:{ringPre.Avg,4:0.0} yolo:{ringYolo.Avg,4:0.0} post:{ringPost.Avg,4:0.0} rndr:{ringRender.Avg,4:0.0} ms | {detections.Count} det";
             });
-
-            // Return rented mask arrays to pool (safe — Invoke is synchronous)
-            foreach (var (mask, _, _, _, _, _) in masks)
-                ArrayPool<byte>.Shared.Return(mask);
 
             frame.Dispose();
         }
@@ -209,13 +193,10 @@ public partial class MainWindow : Window
 
     // ============================================================== RENDER (UI thread only)
 
-    private unsafe void RenderFrame(Mat frame,
-                                     List<Detection> detections,
-                                     List<(byte[] Mask, int Bx, int By, int Bw, int Bh, int ClassId)> masks)
+    private unsafe void RenderFrame(Mat frame, List<Detection> detections)
     {
         int w = frame.Width, h = frame.Height;
 
-        // Lazily initialize D3DImage + D3DRenderer (must be on UI thread)
         if (_d3dImage is null)
         {
             _d3dImage = new D3DImage();
@@ -240,15 +221,14 @@ public partial class MainWindow : Window
                 int srcStep = (int)frame.Step();
                 int stride = w * 4;
 
-                // 1. BGR→BGRA
+                // BGR→BGRA
                 for (int y = 0; y < h; y++)
                 {
                     byte* s = src + y * srcStep;
                     byte* d = dst + y * stride;
                     for (int x = 0; x < w; x++)
                     {
-                        int sx = x * 3;
-                        int dx = x * 4;
+                        int sx = x * 3, dx = x * 4;
                         d[dx + 0] = s[sx + 0];
                         d[dx + 1] = s[sx + 1];
                         d[dx + 2] = s[sx + 2];
@@ -256,37 +236,20 @@ public partial class MainWindow : Window
                     }
                 }
 
-                // 2. Draw masks + boxes
-                foreach (var (mask, bx, by, bw, bh, classId) in masks)
+                // Box + label per detection
+                foreach (var d in detections)
                 {
-                    var (cr, cg, cb) = Palette[classId % Palette.Length];
-
-                    for (int my = 0; my < bh; my++)
-                    {
-                        int imgY = by + my;
-                        if ((uint)imgY >= (uint)h) continue;
-                        byte* row = dst + imgY * stride;
-                        int pxBase = bx * 4;
-                        for (int mx = 0; mx < bw; mx++)
-                        {
-                            byte m = mask[my * bw + mx];
-                            if (m < 128) continue;
-                            float a = MaskAlpha * (m / 255f);
-                            float ia = 1f - a;
-                            int px = pxBase + mx * 4;
-                            row[px + 0] = (byte)(cb * a + row[px + 0] * ia);
-                            row[px + 1] = (byte)(cg * a + row[px + 1] * ia);
-                            row[px + 2] = (byte)(cr * a + row[px + 2] * ia);
-                        }
-                    }
-
+                    int bx = Math.Max(0, (int)d.X1), by = Math.Max(0, (int)d.Y1);
+                    int bw = Math.Min((int)(d.X2 - d.X1), w - bx);
+                    int bh = Math.Min((int)(d.Y2 - d.Y1), h - by);
+                    if (bw <= 0 || bh <= 0) continue;
+                    var (cr, cg, cb) = Palette[d.ClassId % Palette.Length];
                     DrawRect((IntPtr)dst, stride, bx, by, bw, bh, cr, cg, cb, w, h);
                     DrawLabel((IntPtr)dst, stride, bx, Math.Max(0, by - 20),
-                               $"{_classNames[classId]}", cr, cg, cb, w, h);
+                               $"{_classNames[d.ClassId]}", cr, cg, cb, w, h);
                 }
             }
 
-            // 3. Upload to GPU via D3D9 and present via D3DImage
             fixed (byte* bgraPtr = bgra)
             {
                 _d3dRenderer?.UploadAndPresent((IntPtr)bgraPtr, w * 4);

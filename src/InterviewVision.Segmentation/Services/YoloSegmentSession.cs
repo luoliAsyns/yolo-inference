@@ -5,6 +5,7 @@ using OpenCvSharp;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.Intrinsics;
 
 namespace InterviewVision.Segmentation.Services;
 
@@ -68,27 +69,53 @@ public sealed class YoloSegmentSession : IDisposable
         const float inv255 = 1f / 255f;
         new Span<float>(_tensorBuf).Fill(padVal);
 
-        // Single pass: BGR→RGB CHW + /255 (only the resized region)
+        // Single pass: BGR→RGB CHW + /255, 8 pixels at a time via Vector256
         unsafe
         {
             byte* src = (byte*)resized.DataPointer;
             int srcStep = (int)resized.Step();
             int planeSize = sz * sz;
+            var invVec = Vector256.Create(inv255);
 
             for (int y = 0; y < newH; y++)
             {
                 int sIdx = y * srcStep;
                 int dRow = padY + y;
-                int rOff = dRow * sz + padX;            // ch 0 (R)
-                int gOff = planeSize + rOff;             // ch 1 (G)
-                int bOff = 2 * planeSize + rOff;         // ch 2 (B)
+                int rOff = dRow * sz + padX;
+                int gOff = planeSize + rOff;
+                int bOff = 2 * planeSize + rOff;
 
-                for (int x = 0; x < newW; x++)
+                int x = 0;
+                // 8-pixel SIMD batch
+                for (; x <= newW - 8; x += 8)
                 {
                     int s = sIdx + x * 3;
-                    _tensorBuf[rOff + x] = src[s + 2] * inv255;  // BGR[2] → R
-                    _tensorBuf[gOff + x] = src[s + 1] * inv255;  // BGR[1] → G
-                    _tensorBuf[bOff + x] = src[s + 0] * inv255;  // BGR[0] → B
+
+                    var r = Vector256.Multiply(Vector256.Create(
+                        (float)src[s + 2], (float)src[s + 5], (float)src[s + 8], (float)src[s + 11],
+                        (float)src[s + 14], (float)src[s + 17], (float)src[s + 20], (float)src[s + 23]),
+                        invVec);
+                    var g = Vector256.Multiply(Vector256.Create(
+                        (float)src[s + 1], (float)src[s + 4], (float)src[s + 7], (float)src[s + 10],
+                        (float)src[s + 13], (float)src[s + 16], (float)src[s + 19], (float)src[s + 22]),
+                        invVec);
+                    var b = Vector256.Multiply(Vector256.Create(
+                        (float)src[s + 0], (float)src[s + 3], (float)src[s + 6], (float)src[s + 9],
+                        (float)src[s + 12], (float)src[s + 15], (float)src[s + 18], (float)src[s + 21]),
+                        invVec);
+
+                    r.CopyTo(new Span<float>(_tensorBuf, rOff + x, 8));
+                    g.CopyTo(new Span<float>(_tensorBuf, gOff + x, 8));
+                    b.CopyTo(new Span<float>(_tensorBuf, bOff + x, 8));
+                }
+
+                // Remainder (< 8 pixels)
+                for (; x < newW; x++)
+                {
+                    int s = sIdx + x * 3;
+                    _tensorBuf[rOff + x] = src[s + 2] * inv255;
+                    _tensorBuf[gOff + x] = src[s + 1] * inv255;
+                    _tensorBuf[bOff + x] = src[s + 0] * inv255;
                 }
             }
         }

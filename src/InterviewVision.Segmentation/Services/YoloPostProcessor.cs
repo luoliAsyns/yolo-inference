@@ -1,5 +1,6 @@
 using InterviewVision.Segmentation.Models;
 using System.Buffers;
+using System.Runtime.Intrinsics;
 using System.Threading.Tasks;
 
 namespace InterviewVision.Segmentation.Services;
@@ -118,8 +119,24 @@ public static class YoloPostProcessor
         {
             Parallel.For(0, np, p =>
             {
+                var sumVec = Vector256<float>.Zero;
+                int c = 0;
+                for (; c <= Nm - 8; c += 8)
+                {
+                    var cVec = Vector256.Create(
+                        coeffs[c], coeffs[c + 1], coeffs[c + 2], coeffs[c + 3],
+                        coeffs[c + 4], coeffs[c + 5], coeffs[c + 6], coeffs[c + 7]);
+                    var pVec = Vector256.Create(
+                        proto[c * np + p], proto[(c + 1) * np + p],
+                        proto[(c + 2) * np + p], proto[(c + 3) * np + p],
+                        proto[(c + 4) * np + p], proto[(c + 5) * np + p],
+                        proto[(c + 6) * np + p], proto[(c + 7) * np + p]);
+                    sumVec = Vector256.Add(Vector256.Multiply(cVec, pVec), sumVec);
+                }
                 float sum = 0;
-                for (int c = 0; c < Nm; c++)
+                for (int i = 0; i < Vector256<float>.Count; i++)
+                    sum += sumVec.GetElement(i);
+                for (; c < Nm; c++)
                     sum += coeffs[c] * proto[c * np + p];
                 logits[p] = sum;
             });
